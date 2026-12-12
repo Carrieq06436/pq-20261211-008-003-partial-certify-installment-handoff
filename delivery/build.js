@@ -35,6 +35,7 @@ export async function compile(target = destination) {
         dir,
         format: 'es',
         inlineDynamicImports,
+        compact: true,
         entryFileNames: 'entry.js',
         chunkFileNames: 'chunks/[name]-[hash].js',
       });

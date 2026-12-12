@@ -29,7 +29,7 @@ async function create(page) {
 }
 
 async function plan(page, station, lot) {
-  await form(page, {工位: {option: station}, 材料批: {option: lot}}, '确认备料');
+  await form(page, {工位: {option: station}, 材料批: {option: lot}}, /确认补做备料/u);
 }
 
 async function finish(page, value, note) {
@@ -92,19 +92,26 @@ async function downloadCsv(page, revision) {
 async function confirmFrozenSelection(page, csv) {
   const advanced = await page.request.post('/api/actions/station', {
     headers: {'x-operation-id': 'late_shift_update'},
-    data: {revision: 11, stationId: 'P-01', enabled: false, reason: '下班交接'},
+    data: {revision: 13, stationId: 'P-01', enabled: false, reason: '下班交接'},
   });
   assert.equal(advanced.status(), 201);
   await button(page, '刷新工作台').click();
-  await page.getByText('工单台版次 12', {exact: true}).waitFor();
+  await page.getByText('工单台版次 14', {exact: true}).waitFor();
   const switchRevision = button(page, '切换到最新版次');
   await switchRevision.waitFor();
-  await page.getByText('当前查看版次 11', {exact: true}).waitFor();
-  assert.equal(await downloadCsv(page, 11), csv);
+  await page.getByText('当前查看版次 13', {exact: true}).waitFor();
+  assert.equal(await downloadCsv(page, 13), csv);
   await switchRevision.click();
-  await page.getByText('当前查看版次 12', {exact: true}).waitFor();
-  const newCsv = await downloadCsv(page, 12);
-  assert.equal(newCsv.replaceAll('"12","S-001"', '"11","S-001"'), csv);
+  await page.getByText('当前查看版次 14', {exact: true}).waitFor();
+  const newCsv = await downloadCsv(page, 14);
+  assert.equal(newCsv.replaceAll('"14","S-001"', '"13","S-001"'), csv);
+}
+
+async function sign(page, recipient, location, receipt, pieces) {
+  await form(page, {
+    接收人: recipient, 接收地点: location, 签收编号: receipt, '本次实发件数（待签 1 件）': String(pieces),
+  }, '确认本次签收');
+  await page.getByText(receipt, {exact: true}).last().waitFor();
 }
 
 export async function journey(page, host, capture) {
@@ -114,34 +121,54 @@ export async function journey(page, host, capture) {
   await pauseAndResume(page);
   await form(page, {操作员: '台班一'}, '开始试制');
   await waitState(page, '试制中');
-  await finish(page, 'failed', '夹具定位不稳');
-  await waitState(page, '待复做');
+  await finish(page, 'made', '首件完工待终检');
+  await waitState(page, '待终检');
+
+  await form(page, {
+    检验员: '核验一', 尺寸: {option: 'yes'}, 边缘: {option: 'no'}, '本次合格件数（共 2 件）': '1',
+    '检验说明（有退回件时必填）': '一件边缘毛刺超差',
+  }, '提交终检');
+  await waitState(page, '部分合格待补做');
   await capture('common_work_completed');
 
   await button(page, '查看该单追溯').click();
   await info(page, '压力测量外壳 · 追溯').waitFor();
-  const early = await downloadCsv(page, 6);
-  assert.match(early, /"B-21","4","consumed","failed"/u);
+  const early = await downloadCsv(page, 7);
+  assert.match(early, /"B-21","4","consumed","partial"/u);
+  assert.match(early, /"2","2","1","1","0","1"/u);
   await capture('first_trace');
 
   await button(page, '工单办理').click();
-  await waitState(page, '待复做');
-  await plan(page, 'M-02', 'B-22');
-  await waitState(page, '已备料');
-  await form(page, {操作员: '台班二'}, '开始试制');
-  await waitState(page, '试制中');
-  await finish(page, 'made', '样机已提交终检');
-  await waitState(page, '待终检');
-  await form(page, {检验员: '核验一', 尺寸: {option: 'yes'}, 边缘: {option: 'yes'}}, '提交终检');
-  await waitState(page, '待交接');
-
-  await button(page, '办理样机交接').click();
+  await waitState(page, '部分合格待补做');
+  await button(page, '办理分批签收').click();
   await info(page, '样机交接').waitFor();
   await capture('first_handoff');
   const preHandoff = await get(page, '/api/orders/S-001/trace');
-  assert.equal(preHandoff.order.phase, 'accepted');
-  await form(page, {接收人: '保管员', 接收地点: '样机柜', 签收编号: 'G-16'}, '确认样机交接');
-  await page.getByText('G-16', {exact: true}).waitFor();
+  assert.equal(preHandoff.order.phase, 'partial');
+  assert.equal(preHandoff.qualified, 1);
+  await sign(page, '保管员', '样机柜', 'G-16', 1);
+  await button(page, '工单办理').click();
+  await waitState(page, '部分合格待补做');
+
+  await plan(page, 'M-02', 'B-22');
+  await waitState(page, '已备料');
+  const short = await get(page, '/api/stock');
+  assert.equal(short.lots.find(lot => lot.id === 'B-22').reserved, 2);
+  assert.equal(short.lots.find(lot => lot.id === 'B-21').consumed, 4);
+  await capture('makeup_reserved');
+
+  await form(page, {操作员: '台班二'}, '开始试制');
+  await waitState(page, '试制中');
+  await finish(page, 'made', '补做一件已完工');
+  await waitState(page, '待终检');
+  await form(page, {检验员: '核验一', 尺寸: {option: 'yes'}, 边缘: {option: 'yes'},
+    '本次合格件数（共 1 件）': '1'}, '提交终检');
+  await waitState(page, '待交接');
+
+  await button(page, '办理分批签收').click();
+  await info(page, '样机交接').waitFor();
+  await capture('second_handoff');
+  await sign(page, '保管员', '暗室', 'H-19', 1);
 
   await button(page, '材料台账').click();
   await info(page, '材料台账').waitFor();
@@ -149,20 +176,25 @@ export async function journey(page, host, capture) {
   await capture('first_materials');
   const {lots} = await get(page, '/api/stock');
   assert.deepEqual(lots.slice(0, 2).map(lot => [lot.id, lot.consumed, lot.reserved, lot.available]),
-    [['B-21', 4, 0, 14], ['B-22', 4, 0, 4]]);
+    [['B-21', 4, 0, 14], ['B-22', 2, 0, 6]]);
   await button(page, '工单办理').click();
   await waitState(page, '已交接');
   await button(page, '查看该单追溯').click();
   await info(page, '压力测量外壳 · 追溯').waitFor();
-  const final = await downloadCsv(page, 11);
-  assert.match(final, /"B-22","4","consumed","delivered","核验一","G-16"/u);
-  const prior = await get(page, '/api/orders/S-001/trace?revision=6');
+  const final = await downloadCsv(page, 13);
+  assert.match(final, /"B-22","2","consumed","delivered","核验一","H-19"/u);
+  assert.match(final, /"G-16"/u);
+  const prior = await get(page, '/api/orders/S-001/trace?revision=7');
   const report = await get(page, '/api/orders/S-001/trace');
-  assert.equal(prior.order.phase, 'failed');
+  assert.equal(prior.order.phase, 'partial');
   assert.equal(prior.attempts.length, 1);
   assert.equal(report.order.phase, 'delivered');
   assert.equal(report.attempts.length, 2);
-  assert.equal(report.consumption, 8);
+  assert.equal(report.qualified, 2);
+  assert.equal(report.signed, 2);
+  assert.equal(report.shortfall, 0);
+  assert.equal(report.consumption, 6);
+  assert.equal(report.deliveries.length, 2);
   await confirmFrozenSelection(page, final);
   await capture('final_trace');
   return {early, final, prior, report, lots};

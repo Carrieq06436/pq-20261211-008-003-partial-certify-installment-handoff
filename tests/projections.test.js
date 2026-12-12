@@ -34,6 +34,8 @@ test('空车间、无试次工单及已撤单工单保留稳定的公开读取�
   assert.equal(empty.revision, 0);
   assert.equal(Object.values(empty.counts).reduce((sum, count) => sum + count, 0), 0);
   assert.equal(empty.methods.length, 2);
+  assert.deepEqual(empty.phases.map(({id}) => id),
+    ['draft', 'reserved', 'running', 'failed', 'checking', 'partial', 'accepted', 'delivered', 'canceled']);
   assert.equal(empty.stations.length, 3);
   const {orderId} = app.next('create', proposal);
   const draft = detail(app.read(), orderId);

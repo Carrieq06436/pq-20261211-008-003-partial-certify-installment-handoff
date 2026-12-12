@@ -38,21 +38,43 @@ function names(checkpoint) {
   return checkpoint.js.map(entry => entry.feature).sort();
 }
 
+function byStage(stages, name) {
+  return stages.find(stage => stage.stage === name);
+}
+
+function budget(single, split) {
+  const fullStart = byStage(single.stages, 'first_board');
+  const splitStart = byStage(split.stages, 'first_board');
+  assert.ok(splitStart.jsWireBytes <= 16800,
+    `拆包首屏传输字节 ${splitStart.jsWireBytes} 超过 16800`);
+  assert.ok(splitStart.jsBodyBytes <= fullStart.jsBodyBytes * 0.82,
+    `拆包首屏正文 ${splitStart.jsBodyBytes} 未比整包 ${fullStart.jsBodyBytes} 精简 18%`);
+  for (const stage of single.stages) {
+    assert.equal(stage.unexpectedLayoutShift <= 0.02, true, stage.stage + ' 布局偏移超限');
+  }
+  for (const stage of split.stages) {
+    assert.equal(stage.unexpectedLayoutShift <= 0.02, true, stage.stage + ' 布局偏移超限');
+  }
+}
+
 function assertSplit(single, split) {
-  const [fullStart, fullCommon, ...fullOther] = single.stages;
-  const [splitStart, splitCommon, trace, handoff, materials, last] = split.stages;
+  const fullStart = byStage(single.stages, 'first_board');
+  const splitStart = byStage(split.stages, 'first_board');
   assert.deepEqual(names(fullStart), ['entry.js']);
   assert.deepEqual(names(splitStart), ['entry.js']);
-  assert.ok(splitStart.jsBodyBytes < fullStart.jsBodyBytes * 0.85,
-    '拆包首屏实际 JS 正文应至少减少 15%');
+  assert.ok(splitStart.jsBodyBytes < fullStart.jsBodyBytes * 0.82,
+    '拆包首屏实际 JS 正文应至少减少 18%');
   assert.ok(splitStart.jsWireBytes < fullStart.jsWireBytes, '首屏传输字节应减少');
-  assert.equal(fullCommon.js.length, 0);
-  assert.equal(splitCommon.js.length, 0);
-  assert.ok(fullOther.every(checkpoint => checkpoint.js.length === 0));
-  assert.ok(names(trace).includes('trace.js'), '追溯代码须到打开追溯时加载');
-  assert.ok(names(handoff).includes('handoffs.js'), '交接代码须到打开交接时加载');
-  assert.ok(names(materials).includes('materials.js'), '材料代码须到打开材料时加载');
-  assert.equal(last.js.length, 0, '相同页面再次打开无需加载代码');
+  for (const stage of single.stages.filter(item => item.stage !== 'first_board')) {
+    assert.equal(stage.js.length, 0, '整包不应再按需加载代码');
+  }
+  assert.equal(byStage(split.stages, 'common_work_completed').js.length, 0);
+  assert.ok(names(byStage(split.stages, 'first_trace')).includes('trace.js'), '追溯代码须到打开追溯时加载');
+  assert.ok(names(byStage(split.stages, 'first_handoff')).includes('handoffs.js'), '交接代码须到打开交接时加载');
+  assert.ok(names(byStage(split.stages, 'makeup_reserved')).length === 0, '补做备料不应加载额外入口代码');
+  assert.ok(names(byStage(split.stages, 'first_materials')).includes('materials.js'), '材料代码须到打开材料时加载');
+  assert.equal(byStage(split.stages, 'final_trace').js.length, 0, '相同页面再次打开无需加载代码');
+  budget(single, split);
 }
 
 const manifest = await loadManifest();
@@ -76,7 +98,12 @@ try {
     measured: results.map(({variant, stages, executed}) => ({variant, stages, executed})),
     business: {
       order: report.order.id, phase: report.order.phase, revision: report.revision,
-      attempts: report.attempts.map(item => ({id: item.id, status: item.status, lot: item.material.lotId})),
+      attempts: report.attempts.map(item => ({
+        id: item.id, status: item.status, lot: item.material.lotId,
+        pieces: item.pieces, qualified: item.qualified, returned: item.returned, signed: item.signed,
+      })),
+      progress: {qualified: report.qualified, signed: report.signed, shortfall: report.shortfall},
+      deliveries: report.deliveries.map(batch => ({receipt: batch.receipt, pieces: batch.pieces})),
       historic: {revision: prior.revision, phase: prior.order.phase},
       materials: lots.slice(0, 2),
     },

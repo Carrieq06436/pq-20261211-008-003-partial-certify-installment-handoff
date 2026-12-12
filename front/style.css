@@ -41,7 +41,7 @@ button:disabled { opacity: .58; cursor: default; }
 .order[aria-pressed=true] { border-color: var(--accent); background: #e7f4f0; }
 .phase { white-space: nowrap; background: #edf1f1; border-radius: .25rem; font-size: .78rem; padding: .1rem .3rem; }
 .phase.running, .phase.accepted { background: #d9efe7; }
-.phase.failed { background: #ffecd9; }
+.phase.failed, .phase.partial { background: #ffecd9; }
 .facts { display: grid; gap: .5rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); padding-block: .45rem; }
 dt, .compact { color: #526663; font-size: .85rem; }
 dd { margin: 0; }

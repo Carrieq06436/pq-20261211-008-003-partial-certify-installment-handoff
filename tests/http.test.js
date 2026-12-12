@@ -88,6 +88,38 @@ test('CSV 逐字段引用，保留逗号及引号并避免表达式解释', asyn
   assert.match(content, /"held","reserved","",""/u);
 });
 
+test('HTTP 分件终检与分批签收按所选版次读取', async t => {
+  const app = await serve(t);
+  const orderId = approved(app);
+  const partial = await app.post('inspect', {
+    orderId, inspector: '分件岗', qualified: 1, returned: 1,
+    criteria: {尺寸: true, 边缘: false}, note: '一件边缘毛刺',
+  }, 'inspect_partial', app.read().revision);
+  assert.equal(partial.status, 409);
+  assert.equal((await partial.json()).error, 'phase_conflict');
+  assert.equal(app.read().orders[orderId].phase, 'accepted');
+  const first = await app.post('handoff', {
+    orderId, recipient: '保管', location: '暗室', receipt: 'K-1', pieces: 1,
+  }, 'handoff_one');
+  assert.equal(first.status, 201);
+  const afterFirst = await (await app.get('/api/orders/' + orderId + '/trace')).json();
+  assert.equal(afterFirst.signed, 1);
+  assert.equal(afterFirst.outstanding, 1);
+  const second = await app.post('handoff', {
+    orderId, recipient: '保管', location: '暗室', receipt: 'K-2', pieces: 1,
+  }, 'handoff_two');
+  assert.equal(second.status, 201);
+  const final = await (await app.get('/api/orders/' + orderId + '/trace')).json();
+  assert.equal(final.order.phase, 'delivered');
+  assert.deepEqual(final.deliveries.map(batch => batch.receipt), ['K-1', 'K-2']);
+  const transfers = await (await app.get('/api/transfers')).json();
+  assert.deepEqual(transfers.items[0].batches.map(batch => batch.pieces), [1, 1]);
+  assert.equal(transfers.items[0].outstanding, 0);
+  const historical = await (await app.get('/api/orders/' + orderId + '/trace?revision=5')).json();
+  assert.equal(historical.signed, 0);
+  assert.deepEqual(historical.deliveries, []);
+});
+
 test('资源缓存规则区分入口与内容哈希模块，静态请求不读取仓库数据', async t => {
   const app = await serve(t);
   const home = await app.get('/');
